@@ -128,27 +128,134 @@ class _ArScreenState extends State<ArScreen> {
                   );
                 }
                 if (state is ArInitialState) {
-                  // While checking support/permissions, show a black container
-                  // to avoid triggering native AR initialization prematurely.
                   return const Scaffold(backgroundColor: Colors.black);
                 }
-                // Only build ARView if we've passed the initial check/permission phase
-                return GestureDetector(
-                  onPanUpdate: (details) {
-                    // Only allow movement if a model is selected AND its position is not confirmed (Locked)
-                    if (_arService.selectedNodeNotifier.value != null &&
-                        !_arService.isPositionConfirmedNotifier.value) {
-                      _arService.moveSelectedNodeWorld(
-                        details.delta.dx,
-                        details.delta.dy,
-                      );
-                    }
+
+                // ── AR View + Gesture Layer ──────────────────────────────
+                return ValueListenableBuilder<ARNode?>(
+                  valueListenable: _arService.selectedNodeNotifier,
+                  builder: (context, selectedNode, _) {
+                    return ValueListenableBuilder<bool>(
+                      valueListenable: _arService.isPositionConfirmedNotifier,
+                      builder: (context, isConfirmed, _) {
+                        final inEditMode =
+                            selectedNode != null && !isConfirmed;
+
+                        return Stack(
+                          children: [
+                            // ── Native ARView ──────────────────────────
+                            // GestureDetector only intercepts during edit mode.
+                            // When NOT in edit mode, touches pass through to
+                            // the native AR layer for plane hit-testing.
+                            GestureDetector(
+                              behavior: inEditMode
+                                  ? HitTestBehavior.opaque
+                                  : HitTestBehavior.translucent,
+                              onScaleStart: inEditMode
+                                  ? (_) => _arService.storeInitialScale()
+                                  : null,
+                              onScaleUpdate: inEditMode
+                                  ? (details) {
+                                      if (details.pointerCount >= 2) {
+                                        // Two-finger pinch → scale
+                                        _arService
+                                            .scaleSelectedNode(details.scale);
+                                      } else if (details.pointerCount == 1) {
+                                        // Single-finger drag → move
+                                        _arService.moveSelectedNodeWorld(
+                                          details.focalPointDelta.dx,
+                                          details.focalPointDelta.dy,
+                                        );
+                                      }
+                                    }
+                                  : null,
+                              child: ARView(
+                                onARViewCreated: _onARViewCreated,
+                                planeDetectionConfig:
+                                    PlaneDetectionConfig.horizontalAndVertical,
+                              ),
+                            ),
+
+                            // ── Center Reticle ─────────────────────────
+                            // Shown only when no model is selected
+                            if (selectedNode == null)
+                              IgnorePointer(
+                                child: Center(
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      Container(
+                                        width: 44,
+                                        height: 44,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: Colors.white
+                                                .withValues(alpha: 0.6),
+                                            width: 2,
+                                          ),
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: Colors.black
+                                                  .withValues(alpha: 0.2),
+                                              blurRadius: 10,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      Container(
+                                          width: 2,
+                                          height: 12,
+                                          color: Colors.white70),
+                                      Container(
+                                          width: 12,
+                                          height: 2,
+                                          color: Colors.white70),
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: const BoxDecoration(
+                                          color: Color(0xFF00E5CC),
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+
+                            // ── Edit-mode hint ─────────────────────────
+                            if (inEditMode)
+                              IgnorePointer(
+                                child: Positioned(
+                                  top: MediaQuery.of(context).padding.top + 60,
+                                  left: 0,
+                                  right: 0,
+                                  child: Center(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 14, vertical: 6),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withValues(
+                                            alpha: 0.55),
+                                        borderRadius: BorderRadius.circular(20),
+                                      ),
+                                      child: const Text(
+                                        'Drag to move  •  Pinch to scale',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    );
                   },
-                  child: ARView(
-                    onARViewCreated: _onARViewCreated,
-                    planeDetectionConfig:
-                        PlaneDetectionConfig.horizontalAndVertical,
-                  ),
                 );
               },
             ),

@@ -48,18 +48,6 @@ class ArControlsOverlay extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: Column(
                           children: [
-                            // Scale Slider
-                            _SliderContainer(
-                              iconStart: Icons.zoom_out,
-                              iconEnd: Icons.zoom_in,
-                              value: selectedNode.scale.x.clamp(0.05, 3.0),
-                              min: 0.05,
-                              max: 3.0,
-                              onChanged: (val) {
-                                selectedNode.scale = vm.Vector3(val, val, val);
-                              },
-                            ),
-                            const SizedBox(height: 12),
                             // Rotation Slider
                             _SliderContainer(
                               iconStart: Icons.rotate_left_rounded,
@@ -97,30 +85,32 @@ class ArControlsOverlay extends StatelessWidget {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                         children: [
-                          // ── Context-Aware Button: Confirm / Delete / Place ────────
+                          // ── Context-Aware Button: Delete / Place ────────
                           if (!isUnsupportedMode)
                             _ControlButton(
                               icon: selectedNode != null
-                                  ? (isConfirmed
-                                      ? Icons.delete_outline_rounded
-                                      : Icons.check_circle_outline_rounded)
+                                  ? Icons.delete_outline_rounded
                                   : Icons.info_outline_rounded,
-                              label: selectedNode != null
-                                  ? (isConfirmed ? 'Delete' : 'Confirm')
-                                  : 'Tap to Place',
+                              label: selectedNode != null ? 'Delete' : 'Tap to Place',
                               onTap: isLoading
                                   ? null
                                   : selectedNode != null
-                                      ? (isConfirmed
-                                          ? () => arService.removeSelectedNode()
-                                          : () => arService.confirmPosition())
+                                      ? () => arService.removeSelectedNode()
                                       : null,
                               color: selectedNode != null
-                                  ? (isConfirmed
-                                      ? const Color(0xFFEF4444)
-                                      : const Color(0xFF10B981)) // Green for confirm
+                                  ? const Color(0xFFEF4444)
                                   : Colors.white54,
                               isPrimary: selectedNode != null,
+                            ),
+
+                          // ── Context-Aware Button: Confirm (Only if not confirmed) ──
+                          if (selectedNode != null && !isConfirmed)
+                            _ControlButton(
+                              icon: Icons.check_circle_outline_rounded,
+                              label: 'Confirm',
+                              onTap: isLoading ? null : () => arService.confirmPosition(),
+                              color: const Color(0xFF10B981),
+                              isPrimary: true,
                             ),
 
                           // ── Change model button ────────────────────────────────────
