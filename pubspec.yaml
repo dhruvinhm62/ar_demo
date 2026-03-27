@@ -1,0 +1,51 @@
+name: ar_demo
+description: "A Flutter Augmented Reality demo using ARCore/ARKit."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.10.9
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+
+  # ─── AR ──────────────────────────────────────────────────────
+  # ARCore (Android) + ARKit (iOS) integration
+  ar_flutter_plugin: ^0.7.3
+  flutter_ra_availability: ^1.0.0
+
+  # ─── State Management ────────────────────────────────────────
+  flutter_bloc: ^9.1.1
+  equatable: ^2.0.7
+
+  # ─── Permissions ─────────────────────────────────────────────
+  # ar_flutter_plugin requires permission_handler ^10.x
+  permission_handler: ^10.4.5
+
+  # ─── Image Capture / Gallery ─────────────────────────────────
+  image_picker: ^1.1.2
+
+  # ─── 3D Math (quaternion / vector helpers) ───────────────────
+  vector_math: ^2.1.4
+  path_provider: ^2.1.5
+  model_viewer_plus: ^1.10.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/models/
+
+dependency_overrides:
+  # ar_flutter_plugin has a hard constraint on ^10.x, but that version uses Flutter v1 embedding
+  # which was removed in Flutter 3.29. We override to ^11.3.1 to get the v2-only code.
+  permission_handler: ^11.3.1
+...
