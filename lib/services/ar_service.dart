@@ -1,14 +1,14 @@
 import 'dart:io';
 import 'dart:math' as math;
-import 'package:ar_flutter_plugin/datatypes/hittest_result_types.dart';
-import 'package:ar_flutter_plugin/datatypes/node_types.dart';
-import 'package:ar_flutter_plugin/managers/ar_anchor_manager.dart';
-import 'package:ar_flutter_plugin/managers/ar_location_manager.dart';
-import 'package:ar_flutter_plugin/managers/ar_object_manager.dart';
-import 'package:ar_flutter_plugin/managers/ar_session_manager.dart';
-import 'package:ar_flutter_plugin/models/ar_anchor.dart';
-import 'package:ar_flutter_plugin/models/ar_hittest_result.dart';
-import 'package:ar_flutter_plugin/models/ar_node.dart';
+import 'package:ar_flutter_plugin_plus/datatypes/hittest_result_types.dart';
+import 'package:ar_flutter_plugin_plus/datatypes/node_types.dart';
+import 'package:ar_flutter_plugin_plus/managers/ar_anchor_manager.dart';
+import 'package:ar_flutter_plugin_plus/managers/ar_location_manager.dart';
+import 'package:ar_flutter_plugin_plus/managers/ar_object_manager.dart';
+import 'package:ar_flutter_plugin_plus/managers/ar_session_manager.dart';
+import 'package:ar_flutter_plugin_plus/models/ar_anchor.dart';
+import 'package:ar_flutter_plugin_plus/models/ar_hittest_result.dart';
+import 'package:ar_flutter_plugin_plus/models/ar_node.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -41,6 +41,9 @@ class ArService {
   /// Scale stored at pinch-start for relative scaling.
   double _initialScaleSetting = 0.1;
 
+  /// Tracks the last time a node was tapped to prevent simultaneous plane-tap placements.
+  DateTime? _lastNodeTapTime;
+
   bool get hasObjects => _nodes.isNotEmpty;
 
   /// Currently selected node (null when nothing is selected).
@@ -60,16 +63,26 @@ class ArService {
     _anchorManager = anchorManager;
 
     _sessionManager!.onPlaneOrPointTap = (hits) {
-      // On plane tap: if no node is selected, forward for placement.
-      // If a node IS selected in edit mode, tapping the plane deselects it.
-      if (selectedNodeNotifier.value != null &&
-          !isPositionConfirmedNotifier.value) {
-        // User is in edit mode – don't place a second model, just deselect
-        selectedNodeNotifier.value = null;
-        isPositionConfirmedNotifier.value = true;
-        return;
-      }
-      onPlaneOrPointTap(hits);
+      // Small delay to allow onNodeTap to be processed first if it occurs simultaneously.
+      // This prevents placing a new model when the intention was to select an existing one.
+      Future.delayed(const Duration(milliseconds: 150), () {
+        if (_lastNodeTapTime != null &&
+            DateTime.now().difference(_lastNodeTapTime!) <
+                const Duration(milliseconds: 500)) {
+          return;
+        }
+
+        // On plane tap: if no node is selected, forward for placement.
+        // If a node IS selected in edit mode, tapping the plane deselects it.
+        if (selectedNodeNotifier.value != null &&
+            !isPositionConfirmedNotifier.value) {
+          // User is in edit mode – don't place a second model, just deselect
+          selectedNodeNotifier.value = null;
+          isPositionConfirmedNotifier.value = true;
+          return;
+        }
+        onPlaneOrPointTap(hits);
+      });
     };
 
     _sessionManager!.onInitialize(
@@ -88,6 +101,7 @@ class ArService {
     _objectManager!.onInitialize();
     _objectManager!.onNodeTap = (nodes) {
       if (nodes.isNotEmpty) {
+        _lastNodeTapTime = DateTime.now();
         final nodeName = nodes.first;
         final tapped = _nodes.firstWhere(
           (n) => n.name == nodeName,
@@ -149,7 +163,7 @@ class ArService {
         // Fallback: place WITHOUT anchor using world-space position.
         // The node's world position will still be correct; it just won't
         // be re-tracked if ARCore refines the surface map.
-        await _placeNodeWithoutAnchor(filename, hitResult, onPlaced);
+        await _placeNodeWithoutAnchor(file.path, hitResult, onPlaced);
         return;
       }
 
@@ -160,7 +174,7 @@ class ArService {
       final node = ARNode(
         name: DateTime.now().millisecondsSinceEpoch.toString(),
         type: NodeType.fileSystemAppFolderGLB,
-        uri: filename,
+        uri: file.path,
         scale: vm.Vector3(0.1, 0.1, 0.1),
         position: vm.Vector3.zero(),
         rotation: vm.Vector4(1.0, 0.0, 0.0, 0.0),
@@ -181,7 +195,7 @@ class ArService {
         await _anchorManager!.removeAnchor(anchor);
         _anchors.removeLast();
         // Try without anchor as last resort
-        await _placeNodeWithoutAnchor(filename, hitResult, onPlaced);
+        await _placeNodeWithoutAnchor(file.path, hitResult, onPlaced);
       }
     } catch (e) {
       onPlaced(false, e.toString());
@@ -190,14 +204,14 @@ class ArService {
 
   /// Fallback placement: adds node directly to the world without an anchor.
   Future<void> _placeNodeWithoutAnchor(
-    String filename,
+    String filePath,
     ARHitTestResult hitResult,
     PlacementCallback onPlaced,
   ) async {
     final node = ARNode(
       name: DateTime.now().millisecondsSinceEpoch.toString(),
       type: NodeType.fileSystemAppFolderGLB,
-      uri: filename,
+      uri: filePath,
       scale: vm.Vector3(0.1, 0.1, 0.1),
       position: hitResult.worldTransform.getTranslation(),
       rotation: vm.Vector4(1.0, 0.0, 0.0, 0.0),
@@ -217,15 +231,35 @@ class ArService {
 
   // ── Node manipulation ─────────────────────────────────────────────────────
 
-  /// Moves the currently selected node in world space (during edit mode only).
+  /// Moves the currently selected node in world space relative to camera orientation.
   /// dx/dy are screen-space pixel deltas from the gesture.
-  void moveSelectedNodeWorld(double dx, double dy) {
+  Future<void> moveSelectedNodeWorld(double dx, double dy) async {
     final node = selectedNodeNotifier.value;
-    if (node == null) return;
+    if (node == null || _sessionManager == null) return;
 
-    // Fixed sensitivity works well across a range of real-world distances.
-    const double sensitivity = 0.001;
-    final delta = vm.Vector3(dx * sensitivity, 0, dy * sensitivity);
+    // Get the camera's orientation in world space
+    final cameraPose = await _sessionManager!.getCameraPose();
+    if (cameraPose == null) return;
+    
+    // Extract right and forward vectors from camera pose
+    // Row 0 = Right, Row 2 = Backward (so -Row 2 = Forward)
+    final right = vm.Vector3(cameraPose.storage[0], cameraPose.storage[1], cameraPose.storage[2]);
+    final forward = vm.Vector3(-cameraPose.storage[8], -cameraPose.storage[9], -cameraPose.storage[10]);
+
+    // Flatten to horizontal plane to keep furniture on the floor
+    right.y = 0;
+    forward.y = 0;
+
+    if (right.length > 0) right.normalize();
+    if (forward.length > 0) forward.normalize();
+
+    // Sensitivity maps screen pixels to meters roughly
+    const double sensitivity = 0.0012;
+    
+    // dx maps to camera-right, dy maps to camera-backward
+    // Inverted signs based on user feedback to match drag direction intuitively
+    final delta = right * (-dx * sensitivity) + forward * (dy * sensitivity);
+    
     node.position = node.position + delta;
   }
 

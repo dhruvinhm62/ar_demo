@@ -1,15 +1,14 @@
 import 'package:ar_demo/blocs/ar_bloc/ar_bloc.dart';
-import 'package:ar_flutter_plugin/ar_flutter_plugin.dart';
-import 'package:ar_flutter_plugin/datatypes/config_planedetection.dart';
-import 'package:ar_flutter_plugin/managers/ar_anchor_manager.dart';
-import 'package:ar_flutter_plugin/managers/ar_location_manager.dart';
-import 'package:ar_flutter_plugin/managers/ar_object_manager.dart';
-import 'package:ar_flutter_plugin/managers/ar_session_manager.dart';
-import 'package:ar_flutter_plugin/models/ar_hittest_result.dart';
-import 'package:ar_flutter_plugin/models/ar_node.dart';
+import 'package:ar_flutter_plugin_plus/ar_flutter_plugin.dart';
+import 'package:ar_flutter_plugin_plus/datatypes/config_planedetection.dart';
+import 'package:ar_flutter_plugin_plus/managers/ar_anchor_manager.dart';
+import 'package:ar_flutter_plugin_plus/managers/ar_location_manager.dart';
+import 'package:ar_flutter_plugin_plus/managers/ar_object_manager.dart';
+import 'package:ar_flutter_plugin_plus/managers/ar_session_manager.dart';
+import 'package:ar_flutter_plugin_plus/models/ar_hittest_result.dart';
+import 'package:ar_flutter_plugin_plus/models/ar_node.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../blocs/ar_bloc/ar_event.dart';
 import '../blocs/ar_bloc/ar_state.dart';
@@ -17,7 +16,6 @@ import '../models/ar_model.dart';
 import '../services/ar_service.dart';
 import '../widgets/ar_controls_overlay.dart';
 import '../widgets/ar_unsupported_view.dart';
-import '../widgets/loading_overlay.dart';
 import '../widgets/model_selector_sheet.dart';
 
 /// ArScreen – the main Augmented Reality experience screen.
@@ -33,7 +31,6 @@ class ArScreen extends StatefulWidget {
 
 class _ArScreenState extends State<ArScreen> {
   late final ArService _arService;
-  final ImagePicker _imagePicker = ImagePicker();
 
   bool _isPlacing = false;
   

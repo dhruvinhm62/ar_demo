@@ -1,7 +1,6 @@
-import 'package:ar_flutter_plugin/models/ar_node.dart';
+import 'package:ar_flutter_plugin_plus/models/ar_node.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:vector_math/vector_math_64.dart' as vm;
 
 import '../blocs/ar_bloc/ar_state.dart';
 import '../blocs/ar_bloc/ar_bloc.dart';
