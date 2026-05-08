@@ -112,6 +112,16 @@ class ArControlsOverlay extends StatelessWidget {
                               isPrimary: true,
                             ),
 
+                          // ── Context-Aware Button: Edit (Only if confirmed) ──────────
+                          if (selectedNode != null && isConfirmed)
+                            _ControlButton(
+                              icon: Icons.edit_note_rounded,
+                              label: 'Edit',
+                              onTap: isLoading ? null : () => arService.enterEditMode(),
+                              color: const Color(0xFF00E5CC),
+                              isPrimary: true,
+                            ),
+
                           // ── Change model button ────────────────────────────────────
                           _ControlButton(
                             icon: Icons.swap_horiz_rounded,

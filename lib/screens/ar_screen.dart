@@ -64,6 +64,14 @@ class _ArScreenState extends State<ArScreen> {
   /// Fires when the user taps on a detected plane or feature point.
   void _onPlaneTap(List<ARHitTestResult> hits) {
     if (hits.isEmpty) return;
+    
+    // Once a model is placed, ignore further ground taps.
+    // The user must tap the model directly to edit it.
+    if (_arService.hasObjects) {
+      debugPrint('AR: Object already exists. Ignoring ground tap.');
+      return;
+    }
+
     final state = context.read<ArBloc>().state;
 
     // Don't stack placements while one is loading
@@ -104,11 +112,20 @@ class _ArScreenState extends State<ArScreen> {
         if (state is ArPermissionDeniedState) _showPermissionDeniedDialog();
         if (state is ArErrorState) _showErrorSnackBar(state.message);
       },
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        extendBodyBehindAppBar: true,
-        appBar: _buildAppBar(),
-        body: Stack(
+      child: PopScope(
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) {
+            // Reset the AR session and UI state whenever we leave the screen.
+            // This ensures that when we return, we start with a clean slate
+            // and no persistent manipulation controls from the previous session.
+            context.read<ArBloc>().add(const ArResetSceneEvent());
+          }
+        },
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          extendBodyBehindAppBar: true,
+          appBar: _buildAppBar(),
+          body: Stack(
           children: [
             // ── Full-screen AR view ──────────────────────────────────────
             // NOTE: onPlaneOrPointTap is set on ARSessionManager, not ARView
@@ -145,12 +162,12 @@ class _ArScreenState extends State<ArScreen> {
                             // When NOT in edit mode, touches pass through to
                             // the native AR layer for plane hit-testing.
                             GestureDetector(
-                              behavior: inEditMode
-                                  ? HitTestBehavior.opaque
-                                  : HitTestBehavior.translucent,
-                              onScaleStart: inEditMode
-                                  ? (_) => _arService.storeInitialScale()
-                                  : null,
+                                behavior: inEditMode
+                                    ? HitTestBehavior.opaque
+                                    : HitTestBehavior.translucent,
+                                onScaleStart: inEditMode
+                                    ? (_) => _arService.storeInitialScale()
+                                    : null,
                               onScaleUpdate: inEditMode
                                   ? (details) {
                                       if (details.pointerCount >= 2) {
@@ -223,11 +240,11 @@ class _ArScreenState extends State<ArScreen> {
 
                             // ── Edit-mode hint ─────────────────────────
                             if (inEditMode)
-                              IgnorePointer(
-                                child: Positioned(
-                                  top: MediaQuery.of(context).padding.top + 60,
-                                  left: 0,
-                                  right: 0,
+                              Positioned(
+                                top: MediaQuery.of(context).padding.top + 60,
+                                left: 0,
+                                right: 0,
+                                child: IgnorePointer(
                                   child: Center(
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(
@@ -293,32 +310,29 @@ class _ArScreenState extends State<ArScreen> {
               ),
 
             // ── Controls overlay ─────────────────────────────────────────
-            BlocBuilder<ArBloc, ArState>(
-              buildWhen: (prev, curr) =>
-                  curr is ArUnsupportedState ||
-                  curr is ArPermissionGrantedState ||
-                  curr is ArLoadingState,
-              builder: (context, state) {
-                final isUnsupported = state is ArUnsupportedState;
-                return Positioned(
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  child: ArControlsOverlay(
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: BlocBuilder<ArBloc, ArState>(
+                builder: (context, state) {
+                  final isUnsupported = state is ArUnsupportedState;
+                  return ArControlsOverlay(
                     arService: _arService,
                     onReset: () =>
                         context.read<ArBloc>().add(const ArResetSceneEvent()),
                     onChangeModel: () => _showModelSelector(context),
                     isUnsupportedMode: isUnsupported,
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           ],
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 

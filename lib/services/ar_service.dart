@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:ar_flutter_plugin_plus/datatypes/hittest_result_types.dart';
@@ -39,7 +40,13 @@ class ArService {
   final Map<String, double> _nodeRotations = {};
 
   /// Scale stored at pinch-start for relative scaling.
-  double _initialScaleSetting = 0.1;
+  double _initialScaleSetting = 0.2;
+  double _currentScale = 0.2;
+  double _currentRotation = 0.0; // in degrees
+  vm.Vector3? _currentPosition;
+  
+  // Base rotation (identity)
+  final vm.Quaternion _baseRotation = vm.Quaternion(0, 0, 0, 1);
 
   /// Tracks the last time a node was tapped to prevent simultaneous plane-tap placements.
   DateTime? _lastNodeTapTime;
@@ -48,6 +55,12 @@ class ArService {
 
   /// Currently selected node (null when nothing is selected).
   final ValueNotifier<ARNode?> selectedNodeNotifier = ValueNotifier(null);
+
+  // ── Smooth movement state ─────────────────────────────────────────────────
+  Timer? _poseUpdateTimer;
+  Timer? _smoothingTimer;
+  vm.Matrix4? _cachedCameraPose;
+  vm.Vector3? _targetPosition;
 
   // ── Initialisation ────────────────────────────────────────────────────────
 
@@ -63,24 +76,24 @@ class ArService {
     _anchorManager = anchorManager;
 
     _sessionManager!.onPlaneOrPointTap = (hits) {
-      // Small delay to allow onNodeTap to be processed first if it occurs simultaneously.
-      // This prevents placing a new model when the intention was to select an existing one.
-      Future.delayed(const Duration(milliseconds: 150), () {
+      debugPrint('AR: Plane/Point tap detected. Waiting to see if node tap fires...');
+      
+      // If we already have a model, ignore plane taps entirely.
+      // This enforces "Only when the user taps directly on the model, it should become editable."
+      if (hasObjects) {
+        debugPrint('AR: Object already exists. Ignoring ground tap.');
+        return;
+      }
+
+      Future.delayed(const Duration(milliseconds: 350), () {
         if (_lastNodeTapTime != null &&
             DateTime.now().difference(_lastNodeTapTime!) <
-                const Duration(milliseconds: 500)) {
+                const Duration(milliseconds: 800)) {
+          debugPrint('AR: Node tap was detected recently. Cancelling plane placement.');
           return;
         }
 
-        // On plane tap: if no node is selected, forward for placement.
-        // If a node IS selected in edit mode, tapping the plane deselects it.
-        if (selectedNodeNotifier.value != null &&
-            !isPositionConfirmedNotifier.value) {
-          // User is in edit mode – don't place a second model, just deselect
-          selectedNodeNotifier.value = null;
-          isPositionConfirmedNotifier.value = true;
-          return;
-        }
+        debugPrint('AR: No node tap detected within window. Proceeding with placement.');
         onPlaneOrPointTap(hits);
       });
     };
@@ -91,15 +104,14 @@ class ArService {
       showPlanes: true,
       customPlaneTexturePath: null,
       showWorldOrigin: false,
-      // CRITICAL: Set to false. When true, the native plugin moves nodes
-      // in camera-relative space on drag, which causes the "anchored to screen"
-      // appearance. We handle all gestures in Flutter ourselves.
+      handleTaps: true,
       handlePans: false,
       handleRotation: false,
     );
 
     _objectManager!.onInitialize();
     _objectManager!.onNodeTap = (nodes) {
+      debugPrint('AR: Node tap detected: $nodes');
       if (nodes.isNotEmpty) {
         _lastNodeTapTime = DateTime.now();
         final nodeName = nodes.first;
@@ -109,9 +121,80 @@ class ArService {
         );
         selectedNodeNotifier.value = tapped;
         isPositionConfirmedNotifier.value = false;
+        
+        // Sync local state from node properties
+        _currentPosition = tapped.position.clone();
+        _targetPosition = _currentPosition!.clone();
+        _currentRotation = _nodeRotations[nodeName] ?? 0.0;
+        _currentScale = tapped.scale.x;
+
+        _startSmoothing();
         HapticFeedback.lightImpact();
       }
     };
+
+    _startPoseUpdates();
+  }
+
+  // ── Smoothing Lifecycle ────────────────────────────────────────────────────
+
+  void _startPoseUpdates() {
+    _poseUpdateTimer?.cancel();
+    _poseUpdateTimer = Timer.periodic(const Duration(milliseconds: 33), (_) async {
+      if (_sessionManager != null) {
+        _cachedCameraPose = await _sessionManager!.getCameraPose();
+      }
+    });
+  }
+
+  bool _isTransformDirty = false;
+
+  void _startSmoothing() {
+    if (_smoothingTimer != null && _smoothingTimer!.isActive) return;
+    _smoothingTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      final node = selectedNodeNotifier.value;
+      if (node == null || _targetPosition == null) {
+        _smoothingTimer?.cancel();
+        return;
+      }
+
+      bool positionChanged = false;
+      
+      // Smoothly move the node position towards the target position
+      // Using a lerp factor of 0.2 for natural feel
+      if (_currentPosition != null) {
+        final diff = _targetPosition! - _currentPosition!;
+        
+        if (diff.length > 0.001) {
+          _currentPosition = _currentPosition! + (diff * 0.2);
+          positionChanged = true;
+        } else if (diff.length > 0.0) {
+          _currentPosition = _targetPosition!.clone();
+          positionChanged = true;
+        }
+      }
+
+      if (positionChanged || _isTransformDirty) {
+        _syncNode(node);
+        _isTransformDirty = false;
+      } else {
+        // If nothing is moving or dirty, we can pause the timer
+        _smoothingTimer?.cancel();
+      }
+    });
+  }
+
+  void _syncNode(ARNode node) {
+    final pos = _currentPosition ?? node.position;
+    final scale = vm.Vector3(_currentScale, _currentScale, _currentScale);
+    
+    // Always use a fresh, orthonormal rotation from the absolute angle.
+    // Build the Matrix4 directly to avoid floating point drift and sign flips
+    // caused by repeated decomposition in ARNode's individual property setters.
+    final radians = _currentRotation * math.pi / 180;
+    final rotation = vm.Quaternion.axisAngle(vm.Vector3(0, 1, 0), radians);
+    
+    node.transform = vm.Matrix4.compose(pos, rotation, scale);
   }
 
   // ── Placement ─────────────────────────────────────────────────────────────
@@ -137,7 +220,7 @@ class ArService {
         return;
       }
 
-      // ── Copy GLB asset to documents directory ─────────────────────────────
+      // ── Prepare GLB asset ─────────────────────────────────────────────
       final docDir = await getApplicationDocumentsDirectory();
       final filename = model.glbUrl.split('/').last;
       final file = File('${docDir.path}/$filename');
@@ -152,30 +235,24 @@ class ArService {
         );
       }
 
-      // ── Create world-space anchor ─────────────────────────────────────────
-      // The anchor transformation comes directly from ARCore/ARKit hit-testing
-      // and is expressed in WORLD coordinates (meters from origin).
-      // Attaching a node to this anchor pins it to the real-world surface.
+      // ── Single Model Enforcement ────────────────────────────────────────
+      await removeAllObjects();
+
       final anchor = ARPlaneAnchor(transformation: hitResult.worldTransform);
       final anchorAdded = await _anchorManager!.addAnchor(anchor) ?? false;
 
       if (!anchorAdded) {
-        // Fallback: place WITHOUT anchor using world-space position.
-        // The node's world position will still be correct; it just won't
-        // be re-tracked if ARCore refines the surface map.
         await _placeNodeWithoutAnchor(file.path, hitResult, onPlaced);
         return;
       }
 
       _anchors.add(anchor);
 
-      // ── Node with ZERO local position ────────────────────────────────────
-      // Position (0,0,0) = sits exactly at the anchor origin in world space.
       final node = ARNode(
         name: DateTime.now().millisecondsSinceEpoch.toString(),
         type: NodeType.fileSystemAppFolderGLB,
         uri: file.path,
-        scale: vm.Vector3(0.1, 0.1, 0.1),
+        scale: vm.Vector3(0.2, 0.2, 0.2),
         position: vm.Vector3.zero(),
         rotation: vm.Vector4(1.0, 0.0, 0.0, 0.0),
       );
@@ -188,13 +265,20 @@ class ArService {
         _nodeNameToAnchor[node.name] = anchor;
         selectedNodeNotifier.value = node;
         isPositionConfirmedNotifier.value = false;
+        
+        // Reset manipulation state for the newly placed node
+        _currentPosition = node.position.clone();
+        _targetPosition = _currentPosition!.clone();
+        _currentRotation = 0.0;
+        _currentScale = 0.2;
+        _nodeRotations[node.name] = 0.0;
+
+        _startSmoothing();
         HapticFeedback.mediumImpact();
         onPlaced(true, null);
       } else {
-        // Clean up the orphaned anchor
         await _anchorManager!.removeAnchor(anchor);
         _anchors.removeLast();
-        // Try without anchor as last resort
         await _placeNodeWithoutAnchor(file.path, hitResult, onPlaced);
       }
     } catch (e) {
@@ -208,11 +292,14 @@ class ArService {
     ARHitTestResult hitResult,
     PlacementCallback onPlaced,
   ) async {
+    // Enforce single model
+    await removeAllObjects();
+
     final node = ARNode(
       name: DateTime.now().millisecondsSinceEpoch.toString(),
       type: NodeType.fileSystemAppFolderGLB,
       uri: filePath,
-      scale: vm.Vector3(0.1, 0.1, 0.1),
+      scale: vm.Vector3(0.2, 0.2, 0.2),
       position: hitResult.worldTransform.getTranslation(),
       rotation: vm.Vector4(1.0, 0.0, 0.0, 0.0),
     );
@@ -222,6 +309,12 @@ class ArService {
       _nodes.add(node);
       selectedNodeNotifier.value = node;
       isPositionConfirmedNotifier.value = false;
+      _currentPosition = node.position.clone();
+      _targetPosition = _currentPosition!.clone();
+      _currentRotation = 0.0;
+      _currentScale = 0.2;
+      _nodeRotations[node.name] = 0.0;
+      _startSmoothing();
       HapticFeedback.mediumImpact();
       onPlaced(true, null);
     } else {
@@ -233,13 +326,11 @@ class ArService {
 
   /// Moves the currently selected node in world space relative to camera orientation.
   /// dx/dy are screen-space pixel deltas from the gesture.
-  Future<void> moveSelectedNodeWorld(double dx, double dy) async {
+  void moveSelectedNodeWorld(double dx, double dy) {
     final node = selectedNodeNotifier.value;
-    if (node == null || _sessionManager == null) return;
+    if (node == null || _cachedCameraPose == null || _targetPosition == null) return;
 
-    // Get the camera's orientation in world space
-    final cameraPose = await _sessionManager!.getCameraPose();
-    if (cameraPose == null) return;
+    final cameraPose = _cachedCameraPose!;
     
     // Extract right and forward vectors from camera pose
     // Row 0 = Right, Row 2 = Backward (so -Row 2 = Forward)
@@ -260,7 +351,8 @@ class ArService {
     // Inverted signs based on user feedback to match drag direction intuitively
     final delta = right * (-dx * sensitivity) + forward * (dy * sensitivity);
     
-    node.position = node.position + delta;
+    _targetPosition = _targetPosition! + delta;
+    _startSmoothing();
   }
 
   /// Rotates the currently selected node by a delta angle in radians (Y-axis).
@@ -268,11 +360,10 @@ class ArService {
     final node = selectedNodeNotifier.value;
     if (node == null) return;
 
-    final deltaRotation = vm.Matrix3.rotationY(deltaRadians);
-    node.rotation = deltaRotation * node.rotation;
-    final cur = _nodeRotations[node.name] ?? 0.0;
-    _nodeRotations[node.name] =
-        (cur + (deltaRadians * 180 / math.pi)) % 360;
+    _currentRotation = (_currentRotation + (deltaRadians * 180 / math.pi)) % 360;
+    _nodeRotations[node.name] = _currentRotation;
+    _isTransformDirty = true;
+    _startSmoothing();
   }
 
   /// Sets the absolute Y-axis rotation of the selected node (in degrees).
@@ -280,9 +371,10 @@ class ArService {
     final node = selectedNodeNotifier.value;
     if (node == null) return;
 
-    final radians = degrees * math.pi / 180;
-    node.rotation = vm.Matrix3.rotationY(radians);
+    _currentRotation = degrees;
     _nodeRotations[node.name] = degrees;
+    _isTransformDirty = true;
+    _startSmoothing();
   }
 
   double get selectedNodeRotation =>
@@ -291,11 +383,11 @@ class ArService {
           : 0.0;
 
   double get selectedNodeScale =>
-      selectedNodeNotifier.value?.scale.x ?? 0.1;
+      selectedNodeNotifier.value?.scale.x ?? 0.2;
 
   /// Stores current scale at pinch-start for relative scaling.
   void storeInitialScale() {
-    _initialScaleSetting = selectedNodeNotifier.value?.scale.x ?? 0.1;
+    _initialScaleSetting = selectedNodeNotifier.value?.scale.x ?? 0.2;
   }
 
   /// Scales the selected node by [factor] relative to scale at pinch-start.
@@ -303,8 +395,9 @@ class ArService {
     final node = selectedNodeNotifier.value;
     if (node == null) return;
 
-    final newScale = (_initialScaleSetting * factor).clamp(0.02, 5.0);
-    node.scale = vm.Vector3(newScale, newScale, newScale);
+    _currentScale = (_initialScaleSetting * factor).clamp(0.02, 5.0);
+    _isTransformDirty = true;
+    _startSmoothing();
   }
 
   // ── Confirm / Edit mode ───────────────────────────────────────────────────
@@ -313,7 +406,6 @@ class ArService {
   /// The node remains anchored in world space.
   void confirmPosition() {
     isPositionConfirmedNotifier.value = true;
-    selectedNodeNotifier.value = null;
   }
 
   /// Re-enters edit mode for the selected node.
@@ -338,6 +430,7 @@ class ArService {
     }
 
     _nodeRotations.remove(node.name);
+    _targetPosition = null;
     selectedNodeNotifier.value = null;
     isPositionConfirmedNotifier.value = true;
   }
@@ -354,6 +447,10 @@ class ArService {
     _anchors.clear();
     _nodeNameToAnchor.clear();
     _nodeRotations.clear();
+    _currentRotation = 0.0;
+    _currentScale = 0.2;
+    _isTransformDirty = false;
+    _targetPosition = null;
     selectedNodeNotifier.value = null;
     isPositionConfirmedNotifier.value = true;
   }
@@ -361,6 +458,8 @@ class ArService {
   // ── Disposal ──────────────────────────────────────────────────────────────
 
   Future<void> dispose() async {
+    _poseUpdateTimer?.cancel();
+    _smoothingTimer?.cancel();
     await removeAllObjects();
     await _sessionManager?.dispose();
     selectedNodeNotifier.dispose();

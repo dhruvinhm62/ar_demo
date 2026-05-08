@@ -37,16 +37,16 @@ class ArModelCatalogue {
       icon: '🧑‍🚀',
       glbUrl: 'assets/models/Astronaut.glb',
     ),
-    ArModel(
-      name: 'Office Chair',
-      icon: '🪑',
-      glbUrl: 'assets/models/office_chair.glb',
-    ),
-    ArModel(
-      name: 'Table',
-      icon: '🔘',
-      glbUrl: 'assets/models/round_table_furniture_model.glb',
-    ),
+    // ArModel(
+    //   name: 'Office Chair',
+    //   icon: '🪑',
+    //   glbUrl: 'assets/models/office_chair.glb',
+    // ),
+    // ArModel(
+    //   name: 'Table',
+    //   icon: '🔘',
+    //   glbUrl: 'assets/models/round_table_furniture_model.glb',
+    // ),
     ArModel(
       name: 'Flowers',
       icon: '🌺',
